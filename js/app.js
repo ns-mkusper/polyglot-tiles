@@ -625,7 +625,11 @@ async function boot() {
     history.replaceState(null, "", location.pathname);
     const local = JSON.parse(localStorage.getItem(STORE) || "null");
     const seat = JSON.parse(localStorage.getItem(LIVE) || "null");
-    if (local?.room === room && seat?.room === room) return resume(local); // already in this game
+    if (local?.room === room && seat?.room === room) {
+      // Already in this game. If this browser is the host, a second tab can't join as someone else.
+      if (seat.host && !net) toast("You're hosting this game in this browser. To join as another player, open the link on another device or in a private window.");
+      return resume(local);
+    }
     if (local && !local.over && !confirm("Join the live game? It replaces the game saved on this device.")) return renderSetup();
     stopNet();
     g = null;

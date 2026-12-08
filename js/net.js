@@ -7,6 +7,7 @@
 
 const PEERJS = "https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js";
 const RETRY_MS = 3000;
+const CONNECT_TIMEOUT_MS = 15000;
 
 let loading = null;
 function loadPeer() {
@@ -112,7 +113,11 @@ export async function join(room, cb) {
     const p = (peer = new Peer({ debug: 0 }));
     p.on("open", () => {
       const c = (conn = p.connect(room, { reliable: true, serialization: "json" }));
-      c.on("open", () => c.send({ t: "hello", seat: cb.seat() }));
+      // The host was found but no direct link came up: usually a network or browser that blocks WebRTC.
+      const stuck = setTimeout(() => {
+        if (c === conn && !c.open) retry("Can't reach the host directly. This network or browser may block peer-to-peer connections; still trying…");
+      }, CONNECT_TIMEOUT_MS);
+      c.on("open", () => { clearTimeout(stuck); c.send({ t: "hello", seat: cb.seat() }); });
       c.on("data", (m) => {
         if (closed || c !== conn) return;
         if (m.t === "welcome") { cb.onStatus("Connected"); cb.onWelcome(m.seat, m.g); }
