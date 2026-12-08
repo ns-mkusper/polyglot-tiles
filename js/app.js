@@ -1,14 +1,18 @@
 import { LANGS, mergeTiles, BLANKS } from "./langs.js";
 import { SIZE, RACK, premiumAt, newGame, evaluate, play, pass, swap, resolveChallenge, acceptEnd } from "./game.js";
 import { lookup } from "./dict.js";
+import { newRoom, host, join } from "./net.js";
 
 const STORE = "polyglot-tiles-game";
+const LIVE = "polyglot-tiles-live"; // this device's seat in a live game: {room, seat, host}
 const app = document.getElementById("app");
 const nav = document.getElementById("topnav");
 const modalRoot = document.getElementById("modal-root");
 
 let g = null;
 let ui = freshUi();
+// Live game connection: {room, seat, host, api, status, online: Set<seat>}
+let net = null;
 
 function freshUi() {
   return { selected: null, placed: [], swapMode: false, swapSel: new Set(), hidden: false, busy: false };
@@ -53,6 +57,13 @@ function save() {
   if (g) localStorage.setItem(STORE, JSON.stringify(g));
 }
 
+// Save a change to the game and, in a live game, send it to the other players.
+function commit() {
+  g.seq = (g.seq || 0) + 1;
+  save();
+  net?.api?.send(g);
+}
+
 async function encode(obj) {
   const stream = new Blob([JSON.stringify(obj)]).stream().pipeThrough(new CompressionStream("deflate-raw"));
   const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
@@ -91,10 +102,118 @@ async function sendLink() {
 }
 
 // Which cover screen to show: "handoff" (pass the device), "send" (send a link), or none.
-const coverAfterMove = () => (g.over ? false : g.remote ? "send" : g.hide ? "handoff" : false);
+const coverAfterMove = () => (g.over || g.live ? false : g.remote ? "send" : g.hide ? "handoff" : false);
+
+// ---------- live games ----------
+const inviteUrl = () => `${location.origin}${location.pathname}#join=${net.room}`;
+
+async function copyInvite() {
+  const url = inviteUrl();
+  if (navigator.share) {
+    try { return await navigator.share({ title: "Polyglot Tiles", text: "Join my Polyglot Tiles game!", url }); }
+    catch (e) { if (e.name === "AbortError") return; }
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    toast("Invite link copied.");
+  } catch {
+    modal([h("h3", {}, "Invite link"), h("textarea", { class: "linkbox", readonly: true, rows: 3 }, url)]);
+  }
+}
+
+function stopNet() {
+  net?.api?.close();
+  net = null;
+}
+
+// A state from another player: take it and redraw.
+function receive(next) {
+  const prevLog = g?.log.length ?? 0;
+  g = next;
+  save();
+  ui = freshUi();
+  render();
+  if (g.log.length > prevLog) toast(g.log[g.log.length - 1]);
+}
+
+const liveHooks = () => ({
+  game: () => g,
+  seat: () => net?.seat ?? null,
+  onState: receive,
+  onStatus: (text) => { if (net) { net.status = text; drawLive(); } },
+  onOnline: (seats) => { if (net) { net.online = new Set(seats); drawLive(); } },
+});
+
+async function startHost() {
+  stopNet();
+  net = { room: g.room, seat: 0, host: true, status: "Starting…", online: new Set([0]) };
+  localStorage.setItem(LIVE, JSON.stringify({ room: net.room, seat: 0, host: true }));
+  const mine = net;
+  try {
+    const api = await host(g.room, liveHooks());
+    if (net === mine) mine.api = api; else api.close();
+  } catch (e) {
+    mine.status = e.message;
+    drawLive();
+  }
+}
+
+async function startGuest(room, seat) {
+  stopNet();
+  net = { room, seat, host: false, status: "Connecting…", online: new Set() };
+  const mine = net;
+  try {
+    const api = await join(room, {
+      ...liveHooks(),
+      onWelcome: (s, hostGame) => {
+        const first = mine.seat == null;
+        mine.seat = s;
+        localStorage.setItem(LIVE, JSON.stringify({ room, seat: s, host: false }));
+        // Moves made here while we were cut off are newer than the host's copy: send them up.
+        if (g?.room === room && (g.seq || 0) > (hostGame.seq || 0)) { mine.api?.send(g); render(); }
+        else receive(hostGame);
+        if (first) toast(`You joined as ${g.players[s].name}.`);
+      },
+      onFull: () => { mine.status = "This game already has all its players."; if (g) drawLive(); else renderJoining(); },
+    });
+    if (net === mine) mine.api = api; else api.close();
+  } catch (e) {
+    mine.status = e.message;
+    g ? drawLive() : renderJoining();
+  }
+}
+
+function renderJoining() {
+  nav.replaceChildren(h("button", { class: "btn small ghost", onclick: () => { stopNet(); g = null; renderSetup(); } }, "Cancel"));
+  app.replaceChildren(h("section", { class: "handoff card" },
+    h("h2", {}, "Joining game…"),
+    h("p", { class: "muted", id: "live-status" }, net?.status || "")));
+}
+
+// The live-connection card, redrawn in place so a status change doesn't disturb the rest of the page.
+function liveCard() {
+  return h("div", { class: "card live", id: "live-card" });
+}
+
+function drawLive() {
+  const st = document.getElementById("live-status");
+  if (st) st.textContent = net?.status || "";
+  const card = document.getElementById("live-card");
+  if (!card || !net || !g) return;
+  card.replaceChildren(
+    h("div", { class: "live-head" }, h("b", {}, "Live game"), h("span", { class: "muted" }, net.status)),
+    h("div", { class: "live-players" }, g.players.map((p, i) =>
+      h("span", { class: `who${net.online.has(i) ? " on" : ""}` },
+        p.name, i === net.seat && h("small", {}, " (you)")))),
+    h("button", { class: "btn small", onclick: copyInvite }, navigator.share ? "📤 Invite link" : "🔗 Copy invite link"));
+}
+
+const myTurn = () => !g.live || net?.seat === g.turn;
+const viewer = () => (g.live && net?.seat != null ? g.players[net.seat] : me());
 
 // ---------- setup screen ----------
 const MODE_HELP = {
+  live: "Online and in real time. Put yourself as Player 1. You'll get an invite link to send once; moves then appear on everyone's screen instantly. Everyone needs the game open at the same time (you can close it and come back later). Nothing is stored on a server.",
   local: "Between turns the screen hides the racks until the next player taps to reveal theirs.",
   open: "Everyone can see every rack. Good for learning or playing solo.",
   remote: "Put yourself as Player 1. After each move you send a link to the next player (by text, chat, email…). They open it, play, and send one back. The link holds the whole game, racks included, so it's on the honour system.",
@@ -103,7 +222,7 @@ const MODE_HELP = {
 function renderSetup() {
   nav.replaceChildren();
   const saved = localStorage.getItem(STORE);
-  const state = { langs: new Set(["en", "es"]), players: 2, names: ["Player 1", "Player 2", "Player 3", "Player 4"], penalty: "turn", mode: "local" };
+  const state = { langs: new Set(["en", "es"]), players: 2, names: ["Player 1", "Player 2", "Player 3", "Player 4"], penalty: "turn", mode: "live" };
 
   const preview = h("div", { class: "bag-preview" });
   const langBox = h("div", { class: "langs" });
@@ -131,12 +250,12 @@ function renderSetup() {
       h("input", { value: state.names[i], maxlength: 16, oninput: (e) => (state.names[i] = e.target.value) })));
   };
 
-  const modeHelp = h("p", { class: "muted" }, MODE_HELP.local);
+  const modeHelp = h("p", { class: "muted" }, MODE_HELP.live);
   const presets = [["en", "es"], ["en", "pl"], ["en", "de"], ["en", "fr"], ["es", "pl"]];
 
   app.replaceChildren(h("section", { class: "setup card" },
     h("h2", {}, "New game"),
-    saved && h("button", { class: "btn primary wide", onclick: () => { g = JSON.parse(saved); ui = freshUi(); ui.hidden = coverAfterMove(); render(); } }, "Resume saved game"),
+    saved && h("button", { class: "btn primary wide", onclick: () => resume(JSON.parse(saved)) }, "Resume saved game"),
     h("h3", {}, "Languages"),
     h("p", { class: "muted" }, "A word is valid if it exists in any of the chosen languages."),
     h("div", { class: "presets" }, presets.map((p) =>
@@ -156,9 +275,10 @@ function renderSetup() {
         h("option", { value: "none" }, "loses nothing"))),
     h("h3", {}, "Where are you playing?"),
     h("select", { onchange: (e) => { state.mode = e.target.value; modeHelp.textContent = MODE_HELP[state.mode]; } },
+      h("option", { value: "live" }, "Online, live: invite friends with a link"),
       h("option", { value: "local" }, "One device, passed around (racks hidden)"),
       h("option", { value: "open" }, "One device, racks always visible"),
-      h("option", { value: "remote" }, "Separate devices: send a link after each turn")),
+      h("option", { value: "remote" }, "Online, not at the same time: send a link after each turn")),
     modeHelp,
     h("button", {
       class: "btn primary wide",
@@ -169,10 +289,21 @@ function renderSetup() {
         g.id = Math.random().toString(36).slice(2, 10);
         g.hide = state.mode !== "open";
         g.remote = state.mode === "remote";
+        g.seq = 0;
+        stopNet();
+        if (state.mode === "live") { g.live = true; g.room = newRoom(); }
         ui = freshUi();
         ui.hidden = state.mode === "local" ? "handoff" : false;
         save();
+        if (g.live) startHost(); // before render(), so the page knows which seat is ours
         render();
+        if (g.live) {
+          modal([
+            h("h3", {}, "Invite the other players"),
+            h("p", {}, "Send this link once. Whoever opens it joins the game, and moves appear on everyone's screen as they happen. Keep this page open while you play."),
+            h("div", { class: "row" }, h("button", { class: "btn primary", onclick: copyInvite }, navigator.share ? "📤 Send invite" : "🔗 Copy invite link")),
+          ]);
+        }
       },
     }, "Start game"),
   ));
@@ -180,17 +311,30 @@ function renderSetup() {
   drawNames();
 }
 
+function resume(saved) {
+  g = saved;
+  ui = freshUi();
+  ui.hidden = coverAfterMove();
+  if (g.live) {
+    const seat = JSON.parse(localStorage.getItem(LIVE) || "null");
+    if (seat?.room !== g.room) { g.live = false; toast("This device's seat in that live game was lost; continuing offline."); }
+    else if (seat.host) startHost();
+    else startGuest(g.room, seat.seat);
+  }
+  render();
+}
+
 // ---------- game screen ----------
 const me = () => g.players[g.turn];
 const placedAt = (r, c) => ui.placed.find((p) => p.r === r && p.c === c);
-const rackShown = () => me().rack.filter((t) => !ui.placed.some((p) => p.tile.id === t.id));
+const rackShown = () => viewer().rack.filter((t) => !ui.placed.some((p) => p.tile.id === t.id));
 
 function render() {
   if (!g) return renderSetup();
   modalRoot.replaceChildren();
   nav.replaceChildren(
-    h("button", { class: "btn small ghost", onclick: shareLink, title: "Copy a link containing the whole game, to continue on another device" }, "🔗 Share link"),
-    h("button", { class: "btn small ghost", onclick: () => { g = null; renderSetup(); } }, "New game"));
+    !g.live && h("button", { class: "btn small ghost", onclick: shareLink, title: "Copy a link containing the whole game, to continue on another device" }, "🔗 Share link"),
+    h("button", { class: "btn small ghost", onclick: () => { stopNet(); g = null; renderSetup(); } }, "New game"));
 
   if (ui.hidden === "send" && !g.over) {
     app.replaceChildren(h("section", { class: "handoff card" },
@@ -215,17 +359,18 @@ function render() {
   }
 
   const ev = ui.placed.length ? evaluate(g, ui.placed) : null;
-  const canChallenge = g.lastMove && g.lastMove.player !== g.turn && !g.over;
+  const canChallenge = g.lastMove && g.lastMove.player !== g.turn && !g.over && myTurn();
 
   app.replaceChildren(h("div", { class: "game" },
     h("div", { class: "board-wrap" }, renderBoard()),
     h("aside", { class: "side" },
+      g.live && liveCard(),
       renderScores(),
       canChallenge && h("div", { class: "card last-move" },
         h("div", {}, h("b", {}, g.players[g.lastMove.player].name), ` played ${g.lastMove.words.map((w) => w.toUpperCase()).join(", ")} for ${g.lastMove.score}.`),
         h("div", { class: "row" },
           h("button", { class: "btn warn", disabled: ui.busy || ui.placed.length > 0, onclick: challenge }, ui.busy ? "Checking…" : "⚖️ Challenge"),
-          g.pendingEnd && h("button", { class: "btn", disabled: ui.busy, onclick: () => { acceptEnd(g); save(); render(); } }, "Accept & end game"))),
+          g.pendingEnd && h("button", { class: "btn", disabled: ui.busy, onclick: () => { acceptEnd(g); commit(); render(); } }, "Accept & end game"))),
       h("div", { class: "card log" }, h("h3", {}, "Moves"),
         h("ol", { reversed: true }, g.log.slice().reverse().map((l) => h("li", {}, l)))),
     ),
@@ -235,10 +380,12 @@ function render() {
           : ev ? (ev.error ? h("span", { class: "muted" }, ev.error)
             : h("span", {}, ev.words.map((w) => h("span", { class: "word" }, w.word.toUpperCase(), h("small", {}, w.score))),
               ev.bingo && h("span", { class: "word bingo" }, "BINGO +50"), h("b", {}, ` = ${ev.score}`)))
+            : !myTurn() ? h("span", { class: "muted" }, `Waiting for ${me().name}…`)
             : h("span", { class: "muted" }, `${me().name}: drag a tile onto the board, or tap a tile then a square.`)),
       renderRack(),
-      !g.over && renderButtons(ev)),
+      !g.over && myTurn() && renderButtons(ev)),
   ));
+  drawLive();
 }
 
 function renderScores() {
@@ -274,7 +421,7 @@ function renderRack() {
       "data-id": t.id,
       onpointerdown: (e) => startDrag(e, t),
       onclick: () => {
-        if (g.over || g.pendingEnd || takeSuppressedClick()) return;
+        if (g.over || g.pendingEnd || !myTurn() || takeSuppressedClick()) return;
         if (ui.swapMode) {
           ui.swapSel.has(t.id) ? ui.swapSel.delete(t.id) : ui.swapSel.add(t.id);
         } else {
@@ -302,14 +449,14 @@ function renderButtons(ev) {
     h("button", { class: "btn", onclick: () => {
       const r = me().rack;
       for (let i = r.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [r[i], r[j]] = [r[j], r[i]]; }
-      save(); render();
+      commit(); render();
     } }, "Shuffle"),
     h("button", { class: "btn", disabled: g.bag.length < RACK, title: g.bag.length < RACK ? `Needs ${RACK}+ tiles in the bag` : "", onclick: () => { ui.placed = []; ui.swapMode = true; render(); } }, "Swap"),
     h("button", { class: "btn ghost", onclick: () => { if (confirm("Pass your turn?")) { pass(g); endTurn(); } } }, "Pass"));
 }
 
 function clickCell(r, c) {
-  if (g.over || g.pendingEnd || ui.swapMode || takeSuppressedClick()) return;
+  if (g.over || g.pendingEnd || ui.swapMode || !myTurn() || takeSuppressedClick()) return;
   const pend = placedAt(r, c);
   if (pend) {
     ui.placed = ui.placed.filter((p) => p !== pend);
@@ -346,7 +493,7 @@ function takeSuppressedClick() {
 window.addEventListener("pointerdown", () => { suppressClick = false; }, true);
 
 function startDrag(e, tile) {
-  if (e.button > 0 || g.over || g.pendingEnd || ui.swapMode || ui.busy) return;
+  if (e.button > 0 || g.over || g.pendingEnd || ui.swapMode || ui.busy || !myTurn()) return;
   try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
   drag = { tile, el: e.currentTarget, id: e.pointerId, x0: e.clientX, y0: e.clientY, ghost: null, over: null };
 }
@@ -407,7 +554,7 @@ window.addEventListener("pointerup", (e) => {
     if (d.tile.blank) d.tile.l = "";
   }
   moveInRack(d.tile.id, t.near, t.after);
-  save();
+  commit();
   render();
 });
 
@@ -437,7 +584,7 @@ function doPlay() {
 function endTurn() {
   ui = freshUi();
   ui.hidden = coverAfterMove();
-  save();
+  commit();
   render();
 }
 
@@ -454,7 +601,7 @@ async function challenge() {
   }
   ui.busy = false;
   const out = resolveChallenge(g, results);
-  save();
+  commit();
   const lostTurn = !out.upheld && g.penalty === "turn";
   const done = () => {
     if (lostTurn && !g.over) { ui = freshUi(); ui.hidden = coverAfterMove(); }
@@ -472,6 +619,21 @@ async function challenge() {
 
 // ---------- boot ----------
 async function boot() {
+  const j = location.hash.match(/^#join=([\w-]+)$/);
+  if (j) {
+    const room = j[1];
+    history.replaceState(null, "", location.pathname);
+    const local = JSON.parse(localStorage.getItem(STORE) || "null");
+    const seat = JSON.parse(localStorage.getItem(LIVE) || "null");
+    if (local?.room === room && seat?.room === room) return resume(local); // already in this game
+    if (local && !local.over && !confirm("Join the live game? It replaces the game saved on this device.")) return renderSetup();
+    stopNet();
+    g = null;
+    localStorage.removeItem(STORE);
+    localStorage.removeItem(LIVE);
+    startGuest(room, null);
+    return renderJoining();
+  }
   const m = location.hash.match(/^#g=(.+)$/);
   if (m) {
     try {
@@ -491,5 +653,5 @@ async function boot() {
   renderSetup();
 }
 
-window.addEventListener("hashchange", () => location.hash.startsWith("#g=") && boot());
+window.addEventListener("hashchange", () => /^#(g|join)=/.test(location.hash) && boot());
 boot();

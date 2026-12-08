@@ -10,24 +10,32 @@ move is withdrawn. If every word is valid, the challenger pays the penalty you c
 (lose turn / −10 points / nothing).
 
 - Pass-and-play on one device, with racks hidden between turns.
-- Remote play by link: the whole game is compressed into the URL, so you can play by message
-  across devices (see below).
+- Live online play with an invite link, or turn-by-turn play by sending a link (see below).
 - Tile bags are merged per language combo: the letter share and the points are both averages of
   the chosen languages. Polish adds ą ć ę ł ń ó ś ź ż, Spanish adds ñ, German adds ä ö ü.
 - Accents that a language's word game ignores are stripped (Spanish á→a, French é→e, German ß→ss).
 
 ## Playing someone on another device
 
-1. Open the site and choose **Where are you playing? → Separate devices: send a link after each turn**.
-   Put yourself as Player 1, pick languages, and press **Start game**.
-2. Make your move. The game then shows **Send link**: on a phone this opens the share sheet
-   (Messages, WhatsApp…), and on a desktop it copies the link for you to paste anywhere.
-3. Your opponent opens the link, taps **show my tiles**, plays (or challenges your move), and sends a
-   new link back. Open it and the game continues where it left off.
+**Live (recommended):** choose **Where are you playing? → Online, live: invite friends with a link**,
+put yourself as Player 1 and press **Start game**. Send the invite link once (the button opens the
+share sheet on phones, or copies the link). Whoever opens it takes the next free seat, and from then on
+every move appears on all screens instantly. Each device shows only its own rack. You can close the
+game and come back: reopen the site and press **Resume saved game**, and it reconnects.
 
-Always open the newest link. If you open an older one than the game saved on your device, the
-game warns you before rewinding. There is no server: the link holds the whole game, both racks
-included, so it's on the honour system.
+Everyone needs the game open at the same time. The connection is peer-to-peer over WebRTC using
+[PeerJS](https://peerjs.com/): its free public server only introduces the browsers to each other, and no
+game data is stored anywhere. The creator's browser hosts the room, so other players can only move
+while it is open. Some strict networks (certain corporate Wi-Fi or mobile carriers) block direct
+connections. If you can't connect, use the mode below.
+
+**Not at the same time:** choose **Online, not at the same time: send a link after each turn**. After
+each move you send a link to the next player, and they play and send one back. Always open the
+newest link. If you open an older one than the game saved on your device, the game warns you
+before rewinding.
+
+Both modes rely on trust: the full game state, every rack included, goes to every device, so a
+determined player could peek using the browser's developer tools.
 
 ## Controls
 
