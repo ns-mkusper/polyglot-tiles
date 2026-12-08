@@ -1,17 +1,17 @@
 import { LANGS, mergeTiles, BLANKS } from "./langs.js";
 import { SIZE, RACK, premiumAt, newGame, evaluate, play, pass, swap, resolveChallenge, acceptEnd } from "./game.js";
 import { lookup } from "./dict.js";
-import { newRoom, host, join } from "./net.js";
+import { newRoom, live } from "./net.js";
 
 const STORE = "polyglot-tiles-game";
-const LIVE = "polyglot-tiles-live"; // this device's seat in a live game: {room, seat, host}
+const LIVE = "polyglot-tiles-live"; // this device's seat in a live game: {room, seat}
 const app = document.getElementById("app");
 const nav = document.getElementById("topnav");
 const modalRoot = document.getElementById("modal-root");
 
 let g = null;
 let ui = freshUi();
-// Live game connection: {room, seat, host, api, status, online: Set<seat>}
+// Live game connection: {room, seat, api, status, online: Set<seat>}
 let net = null;
 
 function freshUi() {
@@ -144,37 +144,35 @@ const liveHooks = () => ({
   onOnline: (seats) => { if (net) { net.online = new Set(seats); drawLive(); } },
 });
 
-async function startHost() {
+// Connect to a live game's room. seat is this device's seat, or null for a first-time joiner.
+async function startLive(room, seat) {
   stopNet();
-  net = { room: g.room, seat: 0, host: true, status: "Starting…", online: new Set([0]) };
-  localStorage.setItem(LIVE, JSON.stringify({ room: net.room, seat: 0, host: true }));
+  net = { room, seat, status: "Connecting…", online: new Set() };
+  if (seat != null) localStorage.setItem(LIVE, JSON.stringify({ room, seat }));
   const mine = net;
   try {
-    const api = await host(g.room, liveHooks());
-    if (net === mine) mine.api = api; else api.close();
-  } catch (e) {
-    mine.status = e.message;
-    drawLive();
-  }
-}
-
-async function startGuest(room, seat) {
-  stopNet();
-  net = { room, seat, host: false, status: "Connecting…", online: new Set() };
-  const mine = net;
-  try {
-    const api = await join(room, {
+    const api = await live(room, {
       ...liveHooks(),
-      onWelcome: (s, hostGame) => {
+      onWelcome: (s, hubGame) => {
         const first = mine.seat == null;
         mine.seat = s;
-        localStorage.setItem(LIVE, JSON.stringify({ room, seat: s, host: false }));
-        // Moves made here while we were cut off are newer than the host's copy: send them up.
-        if (g?.room === room && (g.seq || 0) > (hostGame.seq || 0)) { mine.api?.send(g); render(); }
-        else receive(hostGame);
+        localStorage.setItem(LIVE, JSON.stringify({ room, seat: s }));
+        // Moves made here while we were cut off are newer than the other copy: send them on.
+        if (g?.room === room && (g.seq || 0) > (hubGame.seq || 0)) { mine.api?.send(g); render(); }
+        else receive(hubGame);
         if (first) toast(`You joined as ${g.players[s].name}.`);
       },
-      onFull: () => { mine.status = "This game already has all its players."; if (g) drawLive(); else renderJoining(); },
+      onClaim: (s) => {
+        if (g.claimed?.includes(s)) return;
+        g.claimed = [...(g.claimed || []), s]; // travels with the next update; no new seq needed
+        save();
+      },
+      onFull: (why) => {
+        mine.status = why === "replaced"
+          ? "This game was opened in another tab or window. Reload to play here instead."
+          : "Every seat in this game is taken, or this seat is already open in another tab.";
+        g ? drawLive() : renderJoining();
+      },
     });
     if (net === mine) mine.api = api; else api.close();
   } catch (e) {
@@ -291,11 +289,11 @@ function renderSetup() {
         g.remote = state.mode === "remote";
         g.seq = 0;
         stopNet();
-        if (state.mode === "live") { g.live = true; g.room = newRoom(); }
+        if (state.mode === "live") { g.live = true; g.room = newRoom(); g.claimed = [0]; }
         ui = freshUi();
         ui.hidden = state.mode === "local" ? "handoff" : false;
         save();
-        if (g.live) startHost(); // before render(), so the page knows which seat is ours
+        if (g.live) startLive(g.room, 0); // before render(), so the page knows which seat is ours
         render();
         if (g.live) {
           modal([
@@ -318,8 +316,7 @@ function resume(saved) {
   if (g.live) {
     const seat = JSON.parse(localStorage.getItem(LIVE) || "null");
     if (seat?.room !== g.room) { g.live = false; toast("This device's seat in that live game was lost; continuing offline."); }
-    else if (seat.host) startHost();
-    else startGuest(g.room, seat.seat);
+    else startLive(g.room, seat.seat);
   }
   render();
 }
@@ -625,17 +622,13 @@ async function boot() {
     history.replaceState(null, "", location.pathname);
     const local = JSON.parse(localStorage.getItem(STORE) || "null");
     const seat = JSON.parse(localStorage.getItem(LIVE) || "null");
-    if (local?.room === room && seat?.room === room) {
-      // Already in this game. If this browser is the host, a second tab can't join as someone else.
-      if (seat.host && !net) toast("You're hosting this game in this browser. To join as another player, open the link on another device or in a private window.");
-      return resume(local);
-    }
+    if (local?.room === room && seat?.room === room) return resume(local); // already in this game
     if (local && !local.over && !confirm("Join the live game? It replaces the game saved on this device.")) return renderSetup();
     stopNet();
     g = null;
     localStorage.removeItem(STORE);
     localStorage.removeItem(LIVE);
-    startGuest(room, null);
+    startLive(room, null);
     return renderJoining();
   }
   const m = location.hash.match(/^#g=(.+)$/);

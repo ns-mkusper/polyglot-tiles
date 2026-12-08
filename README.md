@@ -20,14 +20,19 @@ move is withdrawn. If every word is valid, the challenger pays the penalty you c
 **Live (recommended):** choose **Where are you playing? → Online, live: invite friends with a link**,
 put yourself as Player 1 and press **Start game**. Send the invite link once (the button opens the
 share sheet on phones, or copies the link). Whoever opens it takes the next free seat, and from then on
-every move appears on all screens instantly. Each device shows only its own rack. You can close the
-game and come back: reopen the site and press **Resume saved game**, and it reconnects.
+every move appears on all screens instantly. Each device shows only its own rack.
 
-Everyone needs the game open at the same time. The connection is peer-to-peer over WebRTC using
-[PeerJS](https://peerjs.com/): its free public server only introduces the browsers to each other, and no
-game data is stored anywhere. The creator's browser hosts the room, so other players can only move
-while it is open. Some strict networks (certain corporate Wi-Fi or mobile carriers) block direct
-connections. If you can't connect, use the mode below.
+You can stop and come back later. Every device saves the game after each move. Reopen the site and
+press **Resume saved game** (or open the invite link again), and you reconnect to the same seat. Any
+player can host the room, not just its creator: whoever is there first holds it, and if they leave
+someone else takes over. If you move while the others are away, they pick up your move as soon as
+you're both online again.
+
+The connection is peer-to-peer over WebRTC using [PeerJS](https://peerjs.com/): its free public server
+only introduces the browsers to each other, and no game data is stored anywhere. Each saved copy lives
+in that browser's storage, so clearing site data or using a private window loses that device's copy.
+Some strict networks (certain corporate Wi-Fi or mobile carriers) block direct connections. If you
+can't connect, use the mode below.
 
 **Not at the same time:** choose **Online, not at the same time: send a link after each turn**. After
 each move you send a link to the next player, and they play and send one back. Always open the
