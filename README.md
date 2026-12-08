@@ -10,11 +10,30 @@ move is withdrawn. If every word is valid, the challenger pays the penalty you c
 (lose turn / −10 points / nothing).
 
 - Pass-and-play on one device, with racks hidden between turns.
-- **Share link**: the whole game is compressed into the URL, so you can play by message across
-  devices (it's honour-based: racks are inside the link).
+- Remote play by link: the whole game is compressed into the URL, so you can play by message
+  across devices (see below).
 - Tile bags are merged per language combo: the letter share and the points are both averages of
   the chosen languages. Polish adds ą ć ę ł ń ó ś ź ż, Spanish adds ñ, German adds ä ö ü.
 - Accents that a language's word game ignores are stripped (Spanish á→a, French é→e, German ß→ss).
+
+## Playing someone on another device
+
+1. Open the site and choose **Where are you playing? → Separate devices: send a link after each turn**.
+   Put yourself as Player 1, pick languages, and press **Start game**.
+2. Make your move. The game then shows **Send link**: on a phone this opens the share sheet
+   (Messages, WhatsApp…), and on a desktop it copies the link for you to paste anywhere.
+3. Your opponent opens the link, taps **show my tiles**, plays (or challenges your move), and sends a
+   new link back. Open it and the game continues where it left off.
+
+Always open the newest link. If you open an older one than the game saved on your device, the
+game warns you before rewinding. There is no server: the link holds the whole game, both racks
+included, so it's on the honour system.
+
+## Controls
+
+- **Drag** a tile from your rack onto the board, drag a placed tile to another square or back to
+  the rack, or drag tiles along the rack to rearrange them. Tap a tile and then a square works too.
+- **Shuffle** mixes up your rack, **Recall** brings placed tiles back, **Swap** trades tiles with the bag.
 
 ## Deploy to GitHub Pages
 

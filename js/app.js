@@ -68,21 +68,42 @@ async function decode(str) {
   return JSON.parse(await new Response(stream).text());
 }
 
+const gameUrl = async () => `${location.origin}${location.pathname}#g=${await encode(g)}`;
+
 async function shareLink() {
-  const url = `${location.origin}${location.pathname}#g=${await encode(g)}`;
+  const url = await gameUrl();
   try {
     await navigator.clipboard.writeText(url);
-    toast("Game link copied: send it to the next player.");
+    toast(g.over ? "Game link copied." : `Game link copied: send it to ${me().name}.`);
   } catch {
     modal([h("h3", {}, "Game link"), h("textarea", { class: "linkbox", readonly: true, rows: 5 }, url)]);
   }
 }
 
+// Use the phone/OS share sheet when there is one, else copy to the clipboard.
+async function sendLink() {
+  if (!navigator.share) return shareLink();
+  try {
+    await navigator.share({ title: "Polyglot Tiles", text: g.over ? "Final board of our Polyglot Tiles game" : `Your turn in Polyglot Tiles, ${me().name}!`, url: await gameUrl() });
+  } catch (e) {
+    if (e.name !== "AbortError") shareLink();
+  }
+}
+
+// Which cover screen to show: "handoff" (pass the device), "send" (send a link), or none.
+const coverAfterMove = () => (g.over ? false : g.remote ? "send" : g.hide ? "handoff" : false);
+
 // ---------- setup screen ----------
+const MODE_HELP = {
+  local: "Between turns the screen hides the racks until the next player taps to reveal theirs.",
+  open: "Everyone can see every rack. Good for learning or playing solo.",
+  remote: "Put yourself as Player 1. After each move you send a link to the next player (by text, chat, email…). They open it, play, and send one back. The link holds the whole game, racks included, so it's on the honour system.",
+};
+
 function renderSetup() {
   nav.replaceChildren();
   const saved = localStorage.getItem(STORE);
-  const state = { langs: new Set(["en", "es"]), players: 2, names: ["Player 1", "Player 2", "Player 3", "Player 4"], penalty: "turn", hide: true };
+  const state = { langs: new Set(["en", "es"]), players: 2, names: ["Player 1", "Player 2", "Player 3", "Player 4"], penalty: "turn", mode: "local" };
 
   const preview = h("div", { class: "bag-preview" });
   const langBox = h("div", { class: "langs" });
@@ -110,11 +131,12 @@ function renderSetup() {
       h("input", { value: state.names[i], maxlength: 16, oninput: (e) => (state.names[i] = e.target.value) })));
   };
 
+  const modeHelp = h("p", { class: "muted" }, MODE_HELP.local);
   const presets = [["en", "es"], ["en", "pl"], ["en", "de"], ["en", "fr"], ["es", "pl"]];
 
   app.replaceChildren(h("section", { class: "setup card" },
     h("h2", {}, "New game"),
-    saved && h("button", { class: "btn primary wide", onclick: () => { g = JSON.parse(saved); ui = freshUi(); ui.hidden = g.hide && !g.over; render(); } }, "Resume saved game"),
+    saved && h("button", { class: "btn primary wide", onclick: () => { g = JSON.parse(saved); ui = freshUi(); ui.hidden = coverAfterMove(); render(); } }, "Resume saved game"),
     h("h3", {}, "Languages"),
     h("p", { class: "muted" }, "A word is valid if it exists in any of the chosen languages."),
     h("div", { class: "presets" }, presets.map((p) =>
@@ -132,18 +154,23 @@ function renderSetup() {
         h("option", { value: "turn" }, "loses their turn"),
         h("option", { value: "10" }, "loses 10 points"),
         h("option", { value: "none" }, "loses nothing"))),
-    h("label", { class: "check" },
-      h("input", { type: "checkbox", checked: true, onchange: (e) => (state.hide = e.target.checked) }),
-      " Hide racks between turns (pass-and-play on one device)"),
+    h("h3", {}, "Where are you playing?"),
+    h("select", { onchange: (e) => { state.mode = e.target.value; modeHelp.textContent = MODE_HELP[state.mode]; } },
+      h("option", { value: "local" }, "One device, passed around (racks hidden)"),
+      h("option", { value: "open" }, "One device, racks always visible"),
+      h("option", { value: "remote" }, "Separate devices: send a link after each turn")),
+    modeHelp,
     h("button", {
       class: "btn primary wide",
       onclick: () => {
         if (saved && !confirm("Start a new game? The saved game will be replaced.")) return;
         const names = state.names.slice(0, state.players).map((n, i) => n.trim() || `Player ${i + 1}`);
         g = newGame({ langs: [...state.langs], names, penalty: state.penalty });
-        g.hide = state.hide;
+        g.id = Math.random().toString(36).slice(2, 10);
+        g.hide = state.mode !== "open";
+        g.remote = state.mode === "remote";
         ui = freshUi();
-        ui.hidden = g.hide;
+        ui.hidden = state.mode === "local" ? "handoff" : false;
         save();
         render();
       },
@@ -165,11 +192,24 @@ function render() {
     h("button", { class: "btn small ghost", onclick: shareLink, title: "Copy a link containing the whole game, to continue on another device" }, "🔗 Share link"),
     h("button", { class: "btn small ghost", onclick: () => { g = null; renderSetup(); } }, "New game"));
 
+  if (ui.hidden === "send" && !g.over) {
+    app.replaceChildren(h("section", { class: "handoff card" },
+      h("h2", {}, `Now send the game to ${me().name}`),
+      g.log.length > 0 && h("p", { class: "muted" }, g.log[g.log.length - 1]),
+      h("p", {}, `It's ${me().name}'s turn. Send them this game's link; when they've played they'll send you a new one. Open it and the game continues here.`),
+      h("div", { class: "row" },
+        h("button", { class: "btn primary", onclick: sendLink }, navigator.share ? "📤 Send link" : "🔗 Copy link"),
+        navigator.share && h("button", { class: "btn", onclick: shareLink }, "Copy link")),
+      h("p", { class: "muted" }, "Only open the newest link: an older one would rewind the game."),
+      h("button", { class: "btn small ghost", onclick: () => { ui.hidden = "handoff"; render(); } }, `${me().name} is here with me`)));
+    return;
+  }
+
   if (ui.hidden && !g.over) {
     app.replaceChildren(h("section", { class: "handoff card" },
       h("h2", {}, `${me().name}'s turn`),
       g.log.length > 0 && h("p", { class: "muted" }, g.log[g.log.length - 1]),
-      h("p", {}, `Pass the device to ${me().name}.`),
+      h("p", {}, g.remote ? `This turn belongs to ${me().name}. Only they should reveal the rack.` : `Pass the device to ${me().name}.`),
       h("button", { class: "btn primary", onclick: () => { ui.hidden = false; render(); } }, `I'm ${me().name}: show my tiles`)));
     return;
   }
@@ -191,11 +231,11 @@ function render() {
     ),
     h("div", { class: "controls" },
       h("div", { class: "preview" },
-        g.over ? h("b", {}, "Game over")
+        g.over ? h("span", {}, h("b", {}, "Game over "), g.remote && h("button", { class: "btn small", onclick: sendLink }, "📤 Send final board"))
           : ev ? (ev.error ? h("span", { class: "muted" }, ev.error)
             : h("span", {}, ev.words.map((w) => h("span", { class: "word" }, w.word.toUpperCase(), h("small", {}, w.score))),
               ev.bingo && h("span", { class: "word bingo" }, "BINGO +50"), h("b", {}, ` = ${ev.score}`)))
-            : h("span", { class: "muted" }, `${me().name}: tap a tile, then tap a square.`)),
+            : h("span", { class: "muted" }, `${me().name}: drag a tile onto the board, or tap a tile then a square.`)),
       renderRack(),
       !g.over && renderButtons(ev)),
   ));
@@ -219,9 +259,9 @@ function renderBoard() {
       const pr = premiumAt(r, c);
       let content;
       if (fixed) content = tileEl(fixed, { class: last.has(`${r},${c}`) ? "recent" : "" });
-      else if (pend) content = tileEl(pend.tile, { class: "pending" });
+      else if (pend) content = tileEl(pend.tile, { class: "pending", onpointerdown: (e) => startDrag(e, pend.tile) });
       else content = h("span", { class: "plabel" }, r === 7 && c === 7 ? "★" : { tw: "TW", dw: "DW", tl: "TL", dl: "DL" }[pr] || "");
-      cells.push(h("div", { class: `cell ${pr}`, onclick: () => clickCell(r, c) }, content));
+      cells.push(h("div", { class: `cell ${pr}`, "data-r": r, "data-c": c, onclick: () => clickCell(r, c) }, content));
     }
   }
   return h("div", { class: "board" }, cells);
@@ -231,8 +271,10 @@ function renderRack() {
   return h("div", { class: "rack" }, rackShown().map((t) =>
     tileEl(t, {
       class: (ui.swapMode ? ui.swapSel.has(t.id) : ui.selected === t.id) ? "selected" : "",
+      "data-id": t.id,
+      onpointerdown: (e) => startDrag(e, t),
       onclick: () => {
-        if (g.over || g.pendingEnd) return;
+        if (g.over || g.pendingEnd || takeSuppressedClick()) return;
         if (ui.swapMode) {
           ui.swapSel.has(t.id) ? ui.swapSel.delete(t.id) : ui.swapSel.add(t.id);
         } else {
@@ -267,7 +309,7 @@ function renderButtons(ev) {
 }
 
 function clickCell(r, c) {
-  if (g.over || g.pendingEnd || ui.swapMode) return;
+  if (g.over || g.pendingEnd || ui.swapMode || takeSuppressedClick()) return;
   const pend = placedAt(r, c);
   if (pend) {
     ui.placed = ui.placed.filter((p) => p !== pend);
@@ -275,14 +317,115 @@ function clickCell(r, c) {
     return render();
   }
   if (g.board[r][c] || ui.selected == null) return;
-  const tile = me().rack.find((t) => t.id === ui.selected);
+  placeTile(me().rack.find((t) => t.id === ui.selected), r, c);
+}
+
+function placeTile(tile, r, c) {
   const place = () => { ui.placed.push({ r, c, tile }); ui.selected = null; render(); };
   if (!tile.blank) return place();
   modal([
     h("h3", {}, "Choose a letter for the blank"),
     h("div", { class: "blank-grid" }, g.alphabet.map((l) =>
       h("button", { class: "btn letter-btn", onclick: () => { tile.l = l; place(); } }, l.toUpperCase()))),
-  ]);
+  ], render);
+}
+
+// ---------- drag & drop (pointer events, so it works with mouse and touch) ----------
+// Drag a rack tile onto the board, a pending tile to another square or back to the rack,
+// or a rack tile along the rack to rearrange it. A press that doesn't move stays a tap.
+let drag = null;
+let suppressClick = false;
+
+function takeSuppressedClick() {
+  const s = suppressClick;
+  suppressClick = false;
+  return s;
+}
+
+// Any new press starts fresh: a drag that the browser didn't follow with a click must not eat the next tap.
+window.addEventListener("pointerdown", () => { suppressClick = false; }, true);
+
+function startDrag(e, tile) {
+  if (e.button > 0 || g.over || g.pendingEnd || ui.swapMode || ui.busy) return;
+  try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+  drag = { tile, el: e.currentTarget, id: e.pointerId, x0: e.clientX, y0: e.clientY, ghost: null, over: null };
+}
+
+function dropTarget(x, y) {
+  const el = document.elementFromPoint(x, y);
+  const cell = el?.closest(".cell");
+  if (cell) {
+    const r = +cell.dataset.r, c = +cell.dataset.c;
+    const pend = placedAt(r, c);
+    if (g.board[r][c] || (pend && pend.tile !== drag.tile)) return null;
+    return { el: cell, r, c };
+  }
+  const rackTile = el?.closest(".rack .tile");
+  if (rackTile) {
+    const box = rackTile.getBoundingClientRect();
+    return { el: rackTile, near: +rackTile.dataset.id, after: x > box.left + box.width / 2 };
+  }
+  const rack = el?.closest(".rack");
+  return rack ? { el: rack } : null;
+}
+
+window.addEventListener("pointermove", (e) => {
+  if (!drag || e.pointerId !== drag.id) return;
+  if (!drag.ghost) {
+    if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 6) return;
+    drag.ghost = tileEl(drag.tile, { class: "ghost" });
+    document.body.append(drag.ghost);
+    drag.el.classList.add("dragging");
+  }
+  e.preventDefault();
+  drag.ghost.style.transform = `translate(${e.clientX - 22}px, ${e.clientY - 22}px)`;
+  const t = dropTarget(e.clientX, e.clientY);
+  if (t?.el !== drag.over) {
+    drag.over?.classList.remove("drop-hover");
+    drag.over = t?.el || null;
+    drag.over?.classList.add("drop-hover");
+  }
+}, { passive: false });
+
+window.addEventListener("pointerup", (e) => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const d = drag;
+  drag = null;
+  if (!d.ghost) return; // it was a tap: the click handler takes it from here
+  suppressClick = true;
+  d.ghost.remove();
+  const t = dropTarget(e.clientX, e.clientY);
+  const pend = ui.placed.find((p) => p.tile === d.tile);
+  ui.selected = null;
+  if (!t) return render();
+  if (t.r != null) {
+    if (pend) { pend.r = t.r; pend.c = t.c; return render(); }
+    return placeTile(d.tile, t.r, t.c);
+  }
+  if (pend) {
+    ui.placed = ui.placed.filter((p) => p !== pend);
+    if (d.tile.blank) d.tile.l = "";
+  }
+  moveInRack(d.tile.id, t.near, t.after);
+  save();
+  render();
+});
+
+window.addEventListener("pointercancel", (e) => {
+  if (!drag || e.pointerId !== drag.id) return;
+  drag.ghost?.remove();
+  drag = null;
+  render();
+});
+
+function moveInRack(id, nearId, after) {
+  const rack = me().rack;
+  if (id === nearId) return;
+  const [t] = rack.splice(rack.findIndex((x) => x.id === id), 1);
+  let j = nearId == null ? rack.length : rack.findIndex((x) => x.id === nearId);
+  if (j < 0) j = rack.length;
+  else if (after) j++;
+  rack.splice(j, 0, t);
 }
 
 function doPlay() {
@@ -293,7 +436,7 @@ function doPlay() {
 
 function endTurn() {
   ui = freshUi();
-  ui.hidden = g.hide && !g.over;
+  ui.hidden = coverAfterMove();
   save();
   render();
 }
@@ -314,7 +457,7 @@ async function challenge() {
   save();
   const lostTurn = !out.upheld && g.penalty === "turn";
   const done = () => {
-    if (lostTurn && !g.over) { ui = freshUi(); ui.hidden = g.hide; }
+    if (lostTurn && !g.over) { ui = freshUi(); ui.hidden = coverAfterMove(); }
     render();
   };
   modal([
@@ -332,9 +475,12 @@ async function boot() {
   const m = location.hash.match(/^#g=(.+)$/);
   if (m) {
     try {
-      g = await decode(m[1]);
+      const incoming = await decode(m[1]);
+      const local = JSON.parse(localStorage.getItem(STORE) || "null");
+      const behind = local?.id && local.id === incoming.id ? local.log.length - incoming.log.length : 0;
+      g = behind > 0 && !confirm(`This link is older than the game saved on this device (it's missing ${behind} log entr${behind === 1 ? "y" : "ies"}). Open the old link anyway?`) ? local : incoming;
       ui = freshUi();
-      ui.hidden = g.hide && !g.over;
+      ui.hidden = g === local ? coverAfterMove() : g.hide && !g.over ? "handoff" : false;
       save();
       history.replaceState(null, "", location.pathname);
       return render();
