@@ -1,0 +1,4 @@
+cm
+cmos
+cms
+cmyk

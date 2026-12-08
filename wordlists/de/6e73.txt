@@ -1,0 +1,5 @@
+ns
+nsa
+nsdap
+nsec
+nsu
