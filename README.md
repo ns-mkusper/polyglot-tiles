@@ -54,7 +54,8 @@ determined player could peek using the browser's developer tools.
   the tiles come back to your rack, the points come off, and it's your turn again.
 - **⏰ Hurry up** pops a dramatic countdown on your opponent's screen. It does absolutely nothing.
 - When the game ends, everyone sees the winner and a review: scores, best move, longest word,
-  bingos, challenges and every move. Reopen it with **🏆 Review**.
+  bingos, challenges, how many words each player made in each language, and every move
+  (with flags). Reopen it with **🏆 Review**.
 
 ## Deploy to GitHub Pages
 

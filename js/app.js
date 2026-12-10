@@ -542,7 +542,8 @@ function showReview() {
   const line = (e) => {
     const who = names[e.player];
     switch (e.type) {
-      case "play": return h("li", { class: e.withdrawn ? "struck" : "" }, h("b", {}, who), ` ${words(e)} · ${e.score}`,
+      case "play": return h("li", { class: e.withdrawn ? "struck" : "" }, h("b", {}, who), " ",
+        e.words.flatMap((w, k) => [k ? ", " : "", wordTag(w.word)]), ` · ${e.score}`,
         e.bingo && " 🎉", e.withdrawn && h("small", {}, e.withdrawn === "undo" ? " (taken back)" : " (withdrawn after a challenge)"));
       case "pass": return h("li", { class: "muted" }, `${who} passed`);
       case "swap": return h("li", { class: "muted" }, `${who} swapped ${e.n} tile${e.n === 1 ? "" : "s"}`);
@@ -555,12 +556,17 @@ function showReview() {
     }
   };
 
+  // Which languages each word is in: looked up after the review opens, then filled in.
+  const tags = [];
+  const wordTag = (w) => { const el = h("span", { class: "wtag" }, w.toUpperCase()); tags.push([w, el]); return el; };
+  const langBox = h("div", { class: "lang-stats" }, h("p", { class: "muted" }, "Checking the dictionaries…"));
+
   modal([
     h("div", { class: "review-head" },
       h("div", { class: "trophy" }, winners.length > 1 ? "🤝" : "🏆"),
       h("h2", {}, winners.length > 1 ? `${winners.map((p) => p.name).join(" & ")} tie!` : `${winners[0].name} wins!`),
       h("p", { class: "muted" }, `with ${top} points`)),
-    h("table", { class: "review-table" },
+    h("table", { class: "review-table review-stats" },
       h("thead", {}, h("tr", {}, ["", "Score", "Moves", "Avg", "Best move", "Bingos", "Challenges"].map((x) => h("th", {}, x)))),
       h("tbody", {}, stats.map((st, i) => h("tr", {},
         h("td", {}, i === 0 ? "🥇 " : i === 1 ? "🥈 " : i === 2 ? "🥉 " : "", st.name),
@@ -571,11 +577,54 @@ function showReview() {
     (best || longest) && h("div", { class: "highlights" },
       best && h("div", {}, "💥 Best move: ", h("b", {}, words(best)), ` by ${names[best.player]} for ${best.score}`),
       longest && h("div", {}, "📏 Longest word: ", h("b", {}, longest.word.toUpperCase()), ` (${longest.word.length} letters) by ${names[longest.player]}`)),
+    h("h3", {}, "Words & languages"),
+    langBox,
     h("h3", {}, "Every move"),
     H.length ? h("ol", { class: "review-moves" }, H.map(line))
       : h("ol", { class: "review-moves" }, g.log.map((l) => h("li", {}, l))),
     h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => modalRoot.replaceChildren() }, "Close")),
   ], null, "review");
+  fillLanguages(plays, langBox, tags);
+}
+
+// Count each player's words by language for the review. A word found in several
+// of the game's languages counts toward each of them.
+async function fillLanguages(plays, box, tags) {
+  const unique = [...new Set([...plays.flatMap((e) => e.words.map((w) => w.word)), ...tags.map(([w]) => w)]
+    .map((w) => w.toLowerCase()))];
+  let found;
+  try {
+    found = new Map(await Promise.all(unique.map(async (w) => [w, await lookup(w, g.langs)])));
+  } catch {
+    box.replaceChildren(h("p", { class: "muted" }, "Couldn't load the dictionaries to sort words by language."));
+    return;
+  }
+  const flags = (ls) => ls.length ? ls.map((c) => LANGS[c].flag).join("") : "❓";
+  for (const [w, el] of tags) el.append(h("small", { class: "wflag" }, " " + flags(found.get(w.toLowerCase()))));
+
+  const counted = [...new Set(plays.flatMap((e) => e.words.map((w) => w.word.toLowerCase())))];
+  const shared = counted.filter((w) => found.get(w).length > 1);
+  const none = counted.some((w) => !found.get(w).length);
+  const rows = g.players.map((p, i) => {
+    const ws = plays.filter((e) => e.player === i).flatMap((e) => e.words.map((x) => x.word.toLowerCase()));
+    const per = Object.fromEntries(g.langs.map((c) => [c, 0]));
+    let none = 0;
+    for (const w of ws) {
+      const ls = found.get(w);
+      ls.forEach((c) => per[c]++);
+      if (!ls.length) none++;
+    }
+    return { name: p.name, total: ws.length, per, none };
+  });
+  box.replaceChildren(h("table", { class: "review-table" },
+    h("thead", {}, h("tr", {}, ["", "Words", ...g.langs.map((c) => `${LANGS[c].flag} ${LANGS[c].name}`), none && "❓"].filter((x) => x !== false).map((x) => h("th", {}, x)))),
+    h("tbody", {}, rows.map((r) => h("tr", {},
+      h("td", {}, r.name), h("td", {}, h("b", {}, r.total)),
+      g.langs.map((c) => h("td", {}, r.per[c])),
+      none && h("td", {}, r.none))))),
+    h("p", { class: "muted small-note" },
+      shared.length ? `Words in more than one language count for each: ${shared.map((w) => w.toUpperCase()).join(", ")}. ` : "",
+      none ? "❓ = not in any of the game's dictionaries (never challenged)." : ""));
 }
 
 // Buttons on someone else's turn (live games): arrange your tiles, try words, nudge, ask to undo.
