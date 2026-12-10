@@ -34,6 +34,7 @@ export const newRoom = () => "pgt-" + crypto.randomUUID().replace(/-/g, "").slic
 //   onWelcome(seat, g)             joined a hub: our seat and the hub's copy of the game
 //   onState(g)                     a newer game state arrived
 //   onClaim(seat)                  (hub) a seat was handed out; remember it in the game
+//   onEvent(e)                     a passing message from another player (nudge, undo request…)
 //   onStatus(text), onOnline(seats), onFull()
 // }
 export async function live(room, cb) {
@@ -101,6 +102,9 @@ export async function live(room, cb) {
       } else if (m.t === "state" && info && m.g.seq > (cb.game().seq || 0)) {
         cb.onState(m.g);
         broadcast({ t: "state", g: m.g }, c);
+      } else if (m.t === "event" && info) {
+        cb.onEvent(m.e);
+        broadcast(m, c);
       }
     });
     const drop = () => { if (conns.delete(c)) announce(); };
@@ -129,6 +133,7 @@ export async function live(room, cb) {
         if (m.t === "welcome") { cb.onStatus("Connected"); cb.onWelcome(m.seat, m.g); }
         else if (m.t === "state" && m.g.seq > (cb.game()?.seq || 0)) cb.onState(m.g);
         else if (m.t === "online") cb.onOnline(m.online);
+        else if (m.t === "event") cb.onEvent(m.e);
         else if (m.t === "full") { closed = true; reset(); cb.onFull("full"); }
         else if (m.t === "replaced") { closed = true; reset(); cb.onFull("replaced"); }
       });
@@ -175,6 +180,12 @@ export async function live(room, cb) {
     send: (g) => {
       if (hub) broadcast({ t: "state", g });
       else if (up?.open) up.send({ t: "state", g });
+    },
+    // A message that isn't part of the game state. Returns false if nobody could be reached.
+    event: (e) => {
+      if (hub) { broadcast({ t: "event", e }); return conns.size > 0; }
+      if (up?.open) { up.send({ t: "event", e }); return true; }
+      return false;
     },
     close: () => { closed = true; clearTimeout(timer); clearInterval(beat); reset(); },
   };

@@ -185,3 +185,37 @@ footer { padding: 12px 16px; font-size: 12px; color: var(--muted); text-align: c
 .live .who.on::before { color: #2e9e5b; }
 .live .who small { color: var(--muted); }
 .live .btn { align-self: flex-start; }
+
+/* ---------- hurry-up nudge ---------- */
+.nudge {
+  position: fixed; left: 50%; top: 18%; transform: translateX(-50%); z-index: 40; pointer-events: none;
+  background: var(--warn); color: #fff; border-radius: 16px; padding: 16px 22px; text-align: center;
+  box-shadow: 0 12px 30px rgba(0,0,0,.3); animation: nudge-shake .5s ease-in-out 3; max-width: 90vw;
+}
+.nudge-clock { font-size: 40px; line-height: 1; }
+.nudge-msg { font-weight: 700; margin: 6px 0; }
+.nudge-count { font: 800 44px/1 Georgia, serif; }
+@keyframes nudge-shake {
+  0%, 100% { transform: translateX(-50%) rotate(0); }
+  25% { transform: translateX(calc(-50% - 10px)) rotate(-4deg); }
+  75% { transform: translateX(calc(-50% + 10px)) rotate(4deg); }
+}
+
+/* ---------- end-of-game review ---------- */
+.modal.review { max-width: 640px; max-height: 88vh; overflow: auto; }
+.review-head { text-align: center; }
+.review-head h2 { margin: 4px 0 0; }
+.trophy { font-size: 52px; line-height: 1; }
+.review-table { width: 100%; border-collapse: collapse; font-size: .9em; margin-top: 10px; }
+.review-table th { text-align: left; color: var(--muted); font-weight: 600; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.review-table td { padding: 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.highlights { margin-top: 12px; display: flex; flex-direction: column; gap: 4px; }
+.review-moves { padding-left: 22px; font-size: .92em; max-height: 260px; overflow: auto; }
+.review-moves li { margin-bottom: 3px; }
+.review-moves .struck { text-decoration: line-through; color: var(--muted); }
+.review-table td:first-child { white-space: nowrap; }
+@media (max-width: 600px) {
+  .review-table th:nth-child(4), .review-table td:nth-child(4),
+  .review-table th:nth-child(6), .review-table td:nth-child(6) { display: none; }
+  .review-table small { display: block; }
+}

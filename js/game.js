@@ -57,6 +57,7 @@ export function newGame({ langs, names, penalty }) {
     pendingEnd: false,
     over: false,
     log: [],
+    history: [], // structured moves, for the end-of-game review
   };
   g.players.forEach((p) => draw(g, p));
   return g;
@@ -72,7 +73,8 @@ function draw(g, p) {
   return drawn;
 }
 
-const tileAt = (g, pending, r, c) => g.board[r][c] || pending.get(`${r},${c}`) || null;
+// Off-board squares (row -1, row 15, …) are simply empty.
+const tileAt = (g, pending, r, c) => g.board[r]?.[c] || pending.get(`${r},${c}`) || null;
 
 // Validate the shape of a move and compute the words it forms and their scores.
 // `placed` is [{r, c, tile}] with tile.l already set for blanks.
@@ -149,6 +151,12 @@ export function evaluate(g, placed) {
 }
 
 const current = (g) => g.players[g.turn];
+const hist = (g, e) => (g.history ||= []).push(e);
+// Mark a player's most recent play as no longer counting ("challenge" or "undo").
+function markWithdrawn(g, player, why) {
+  const e = (g.history || []).findLast((h) => h.type === "play" && h.player === player && !h.withdrawn);
+  if (e) e.withdrawn = why;
+}
 const nextTurn = (g) => { g.turn = (g.turn + 1) % g.players.length; };
 const rackValue = (p) => p.rack.reduce((s, t) => s + t.v, 0);
 
@@ -170,6 +178,7 @@ export function play(g, placed) {
     scorelessBefore: g.scoreless,
   };
   g.scoreless = 0;
+  hist(g, { type: "play", player: g.turn, words: ev.words, score: ev.score, bingo: ev.bingo });
   g.log.push(`${p.name} played ${ev.words.map((w) => w.word.toUpperCase()).join(", ")} for ${ev.score}${ev.bingo ? " (bingo!)" : ""}.`);
   if (!p.rack.length && !g.bag.length) {
     g.pendingEnd = true;
@@ -181,6 +190,7 @@ export function play(g, placed) {
 
 export function pass(g) {
   g.log.push(`${current(g).name} passed.`);
+  hist(g, { type: "pass", player: g.turn });
   g.lastMove = null;
   scorelessTurn(g);
 }
@@ -194,6 +204,7 @@ export function swap(g, ids) {
   draw(g, p);
   out.forEach((t) => { if (t.blank) t.l = ""; g.bag.push(t); });
   shuffle(g.bag);
+  hist(g, { type: "swap", player: g.turn, n: out.length });
   g.log.push(`${p.name} swapped ${out.length} tile${out.length === 1 ? "" : "s"}.`);
   g.lastMove = null;
   scorelessTurn(g);
@@ -236,8 +247,10 @@ export function resolveChallenge(g, results) {
   const mover = g.players[m.player];
   const bad = results.filter((r) => !r.langs.length).map((r) => r.word.toUpperCase());
   g.lastMove = null;
+  hist(g, { type: "challenge", player: g.turn, against: m.player, upheld: bad.length > 0, bad });
   if (bad.length) {
     withdraw(g, m);
+    markWithdrawn(g, m.player, "challenge");
     g.log.push(`${challenger.name} challenged: ${bad.join(", ")} not found. ${mover.name}'s move is withdrawn.`);
     return { upheld: true, bad };
   }
@@ -256,19 +269,37 @@ export function resolveChallenge(g, results) {
   return { upheld: false };
 }
 
+// Take back the last play (both players agreed): tiles return to the rack, the drawn tiles go
+// back in the bag, the points come off, and it's the same player's turn again.
+export function undoLast(g) {
+  const m = g.lastMove;
+  if (!m) return { error: "There's no move to undo." };
+  withdraw(g, m);
+  g.scoreless = m.scorelessBefore;
+  g.turn = m.player;
+  g.lastMove = null;
+  markWithdrawn(g, m.player, "undo");
+  hist(g, { type: "undo", player: m.player });
+  g.log.push(`${g.players[m.player].name} took back ${m.words.map((w) => w.toUpperCase()).join(", ")}.`);
+  return {};
+}
+
 export function acceptEnd(g) {
   finish(g, g.lastMove.player);
 }
 
 function finish(g, outPlayer) {
   let bonus = 0;
+  const adjustments = g.players.map(() => 0);
   g.players.forEach((p, i) => {
     if (i === outPlayer) return;
     const v = rackValue(p);
     p.score -= v;
+    adjustments[i] = -v;
     bonus += v;
   });
-  if (outPlayer !== null) g.players[outPlayer].score += bonus;
+  if (outPlayer !== null) { g.players[outPlayer].score += bonus; adjustments[outPlayer] = bonus; }
+  hist(g, { type: "end", out: outPlayer, adjustments });
   g.over = true;
   g.pendingEnd = false;
   g.lastMove = null;

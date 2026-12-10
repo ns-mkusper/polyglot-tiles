@@ -47,6 +47,14 @@ determined player could peek using the browser's developer tools.
 - **Drag** a tile from your rack onto the board, drag a placed tile to another square or back to
   the rack, or drag tiles along the rack to rearrange them. Tap a tile and then a square works too.
 - **Shuffle** mixes up your rack, **Recall** brings placed tiles back, **Swap** trades tiles with the bag.
+  Your rack order is kept on your device only.
+- In a live game, on your opponent's turn you can still shuffle and arrange your rack, and try out
+  words on the board to see what they'd score. They stay on the board for when your turn comes.
+- **↩️ Undo** asks your opponent to let you take back the word you just played. If they allow it,
+  the tiles come back to your rack, the points come off, and it's your turn again.
+- **⏰ Hurry up** pops a dramatic countdown on your opponent's screen. It does absolutely nothing.
+- When the game ends, everyone sees the winner and a review: scores, best move, longest word,
+  bingos, challenges and every move. Reopen it with **🏆 Review**.
 
 ## Deploy to GitHub Pages
 

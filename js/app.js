@@ -1,5 +1,5 @@
 import { LANGS, mergeTiles, BLANKS } from "./langs.js";
-import { SIZE, RACK, premiumAt, newGame, evaluate, play, pass, swap, resolveChallenge, acceptEnd } from "./game.js";
+import { SIZE, RACK, premiumAt, newGame, evaluate, play, pass, swap, resolveChallenge, acceptEnd, undoLast } from "./game.js";
 import { lookup } from "./dict.js";
 import { newRoom, live } from "./net.js";
 
@@ -40,10 +40,10 @@ function toast(msg) {
   toast.timer = setTimeout(() => t.classList.remove("show"), 2600);
 }
 
-function modal(content, onClose) {
+function modal(content, onClose, cls = "") {
   const close = () => { modalRoot.replaceChildren(); onClose?.(); };
   modalRoot.replaceChildren(h("div", { class: "overlay", onclick: (e) => e.target === e.currentTarget && close() },
-    h("div", { class: "modal" }, content)));
+    h("div", { class: `modal ${cls}` }, content)));
   return close;
 }
 
@@ -129,11 +129,101 @@ function stopNet() {
 // A state from another player: take it and redraw.
 function receive(next) {
   const prevLog = g?.log.length ?? 0;
+  const keep = ui.placed;
+  if (drag) { drag.ghost?.remove(); drag = null; }
   g = next;
   save();
   ui = freshUi();
+  // Words you were trying out stay on the board, as long as their squares are still free.
+  if (g.live && net?.seat != null && !g.over) {
+    const rack = g.players[net.seat].rack;
+    ui.placed = keep.flatMap((p) => {
+      const t = rack.find((x) => x.id === p.tile.id);
+      if (!t || g.board[p.r][p.c]) return [];
+      if (t.blank) t.l = p.tile.l;
+      return [{ r: p.r, c: p.c, tile: t }];
+    });
+  }
   render();
   if (g.log.length > prevLog) toast(g.log[g.log.length - 1]);
+}
+
+// ---------- passing messages: hurry-up nudges and undo requests ----------
+function onEvent(e) {
+  if (!g || (e.to != null && e.to !== net?.seat)) return;
+  const from = g.players[e.from]?.name || "Someone";
+  if (e.kind === "nudge") showNudge(from);
+  else if (e.kind === "undo-request") askUndo(e);
+  else if (e.kind === "undo-declined") toast(`${from} said no to the undo.`);
+}
+
+function sendEvent(e) {
+  return !!net?.api?.event({ ...e, from: net.seat });
+}
+
+let lastNudge = 0;
+function nudge() {
+  if (Date.now() - lastNudge < 10000) return toast("Give them a few seconds…");
+  if (!net.online.has(g.turn)) return toast(`${me().name} isn't online right now.`);
+  lastNudge = Date.now();
+  sendEvent({ kind: "nudge", to: g.turn });
+  toast(`⏰ Nudged ${me().name}.`);
+}
+
+// A fake countdown that changes nothing. Purely social pressure.
+function showNudge(from) {
+  navigator.vibrate?.([120, 60, 120]);
+  document.querySelector(".nudge")?.remove();
+  const count = h("div", { class: "nudge-count" }, "10");
+  const msg = h("div", { class: "nudge-msg" }, `${from} is tapping their foot. Hurry up!`);
+  const el = h("div", { class: "nudge" }, h("div", { class: "nudge-clock" }, "⏰"), msg, count);
+  document.body.append(el);
+  let n = 10;
+  const tick = setInterval(() => {
+    n--;
+    if (n > 0) { count.textContent = n; return; }
+    clearInterval(tick);
+    count.textContent = "0";
+    msg.textContent = "…nothing happens. But seriously, hurry up 😄";
+    setTimeout(() => el.remove(), 2500);
+  }, 600);
+}
+
+const describeLast = () => `${g.lastMove.words.map((w) => w.toUpperCase()).join(", ")} (${g.lastMove.score} points)`;
+
+function requestUndo() {
+  const m = g.lastMove;
+  if (!g.live) {
+    if (!confirm(`Let ${g.players[m.player].name} take back ${describeLast()}?`)) return;
+    return doUndo();
+  }
+  if (!net.online.has(g.turn)) return toast(`${me().name} needs to be online to agree to an undo.`);
+  sendEvent({ kind: "undo-request", to: g.turn, words: m.words, mover: m.player });
+  toast(`Asked ${me().name} to let you take back your move.`);
+}
+
+function askUndo(e) {
+  const m = g.lastMove;
+  // Only valid if that move is still the latest one.
+  if (!m || m.player !== e.mover || m.words.join() !== e.words.join() || !myTurn()) return;
+  const name = g.players[e.from].name;
+  const close = modal([
+    h("h3", {}, "Undo request"),
+    h("p", {}, `${name} wants to take back ${describeLast()}.`),
+    h("div", { class: "row" },
+      h("button", { class: "btn primary", onclick: () => { close(); doUndo(); } }, "Allow"),
+      h("button", { class: "btn", onclick: () => { close(); sendEvent({ kind: "undo-declined", to: e.from }); } }, "No")),
+  ]);
+}
+
+function doUndo() {
+  const res = undoLast(g);
+  if (res.error) return toast(res.error);
+  ui = freshUi();
+  ui.hidden = coverAfterMove();
+  commit();
+  render();
+  toast(g.log[g.log.length - 1]);
 }
 
 const liveHooks = () => ({
@@ -142,6 +232,7 @@ const liveHooks = () => ({
   onState: receive,
   onStatus: (text) => { if (net) { net.status = text; drawLive(); } },
   onOnline: (seats) => { if (net) { net.online = new Set(seats); drawLive(); } },
+  onEvent,
 });
 
 // Connect to a live game's room. seat is this device's seat, or null for a first-time joiner.
@@ -207,7 +298,34 @@ function drawLive() {
 }
 
 const myTurn = () => !g.live || net?.seat === g.turn;
-const viewer = () => (g.live && net?.seat != null ? g.players[net.seat] : me());
+const viewerIndex = () => (g.live && net?.seat != null ? net.seat : g.turn);
+const viewer = () => g.players[viewerIndex()];
+
+// Rack order is kept on this device only: shuffling and rearranging never touch the shared game,
+// so you can do it any time and nobody else sees it.
+const orderKey = () => `polyglot-tiles-order-${g.room || g.id || "local"}`;
+function rackOrdered() {
+  const order = JSON.parse(localStorage.getItem(orderKey()) || "{}")[viewerIndex()] || [];
+  const pos = new Map(order.map((id, i) => [id, i]));
+  return viewer().rack
+    .map((t, i) => [t, pos.has(t.id) ? pos.get(t.id) : 1000 + i]) // newly drawn tiles go at the end
+    .sort((a, b) => a[1] - b[1])
+    .map(([t]) => t);
+}
+function setOrder(ids) {
+  const all = JSON.parse(localStorage.getItem(orderKey()) || "{}");
+  all[viewerIndex()] = ids;
+  localStorage.setItem(orderKey(), JSON.stringify(all));
+}
+function shuffleRack() {
+  const ids = rackOrdered().map((t) => t.id);
+  for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+  setOrder(ids);
+  render();
+}
+// Tiles can be arranged and tried on the board whenever the game is on, even on someone else's turn.
+const canArrange = () => g && !g.over && !ui.swapMode && !ui.busy;
+const canPlace = () => canArrange() && !(myTurn() && g.pendingEnd);
 
 // ---------- setup screen ----------
 const MODE_HELP = {
@@ -324,7 +442,7 @@ function resume(saved) {
 // ---------- game screen ----------
 const me = () => g.players[g.turn];
 const placedAt = (r, c) => ui.placed.find((p) => p.r === r && p.c === c);
-const rackShown = () => viewer().rack.filter((t) => !ui.placed.some((p) => p.tile.id === t.id));
+const rackShown = () => rackOrdered().filter((t) => !ui.placed.some((p) => p.tile.id === t.id));
 
 function render() {
   if (!g) return renderSetup();
@@ -357,6 +475,7 @@ function render() {
 
   const ev = ui.placed.length ? evaluate(g, ui.placed) : null;
   const canChallenge = g.lastMove && g.lastMove.player !== g.turn && !g.over && myTurn();
+  const practice = !myTurn() && !g.over;
 
   app.replaceChildren(h("div", { class: "game" },
     h("div", { class: "board-wrap" }, renderBoard()),
@@ -367,22 +486,107 @@ function render() {
         h("div", {}, h("b", {}, g.players[g.lastMove.player].name), ` played ${g.lastMove.words.map((w) => w.toUpperCase()).join(", ")} for ${g.lastMove.score}.`),
         h("div", { class: "row" },
           h("button", { class: "btn warn", disabled: ui.busy || ui.placed.length > 0, onclick: challenge }, ui.busy ? "Checking…" : "⚖️ Challenge"),
-          g.pendingEnd && h("button", { class: "btn", disabled: ui.busy, onclick: () => { acceptEnd(g); commit(); render(); } }, "Accept & end game"))),
+          g.pendingEnd && h("button", { class: "btn", disabled: ui.busy, onclick: () => { acceptEnd(g); commit(); render(); } }, "Accept & end game"),
+          !g.live && h("button", { class: "btn", disabled: ui.busy, onclick: requestUndo, title: "Let them take the move back" }, "↩️ Undo"))),
       h("div", { class: "card log" }, h("h3", {}, "Moves"),
         h("ol", { reversed: true }, g.log.slice().reverse().map((l) => h("li", {}, l)))),
     ),
     h("div", { class: "controls" },
       h("div", { class: "preview" },
-        g.over ? h("span", {}, h("b", {}, "Game over "), g.remote && h("button", { class: "btn small", onclick: sendLink }, "📤 Send final board"))
+        g.over ? h("span", {}, h("b", {}, "Game over "),
+            h("button", { class: "btn small", onclick: showReview }, "🏆 Review"),
+            g.remote && h("button", { class: "btn small", onclick: sendLink }, "📤 Send final board"))
           : ev ? (ev.error ? h("span", { class: "muted" }, ev.error)
-            : h("span", {}, ev.words.map((w) => h("span", { class: "word" }, w.word.toUpperCase(), h("small", {}, w.score))),
+            : h("span", {}, practice && h("span", { class: "muted" }, "If you played this: "),
+              ev.words.map((w) => h("span", { class: "word" }, w.word.toUpperCase(), h("small", {}, w.score))),
               ev.bingo && h("span", { class: "word bingo" }, "BINGO +50"), h("b", {}, ` = ${ev.score}`)))
-            : !myTurn() ? h("span", { class: "muted" }, `Waiting for ${me().name}…`)
+            : practice ? h("span", { class: "muted" }, `${me().name}'s turn. You can try out words in the meantime.`)
             : h("span", { class: "muted" }, `${me().name}: drag a tile onto the board, or tap a tile then a square.`)),
       renderRack(),
-      !g.over && myTurn() && renderButtons(ev)),
+      !g.over && (practice ? renderPracticeButtons() : renderButtons(ev))),
   ));
   drawLive();
+  // Announce the result once per game on this device.
+  if (g.over && localStorage.getItem("polyglot-tiles-announced") !== (g.room || g.id || "")) {
+    localStorage.setItem("polyglot-tiles-announced", g.room || g.id || "");
+    showReview();
+  }
+}
+
+// ---------- end of game: winner and review ----------
+function showReview() {
+  const H = g.history || [];
+  const names = g.players.map((p) => p.name);
+  const top = Math.max(...g.players.map((p) => p.score));
+  const winners = g.players.filter((p) => p.score === top);
+  const end = H.find((e) => e.type === "end");
+  const plays = H.filter((e) => e.type === "play" && !e.withdrawn);
+  const words = (e) => e.words.map((w) => w.word.toUpperCase()).join(", ");
+  const best = plays.reduce((b, e) => (!b || e.score > b.score ? e : b), null);
+  const longest = plays.flatMap((e) => e.words.map((w) => ({ ...w, player: e.player })))
+    .reduce((b, w) => (!b || w.word.length > b.word.length ? w : b), null);
+
+  const stats = g.players.map((p, i) => {
+    const mine = plays.filter((e) => e.player === i);
+    const ch = H.filter((e) => e.type === "challenge" && e.player === i);
+    const top1 = mine.reduce((b, e) => (!b || e.score > b.score ? e : b), null);
+    return {
+      name: p.name, score: p.score, moves: mine.length,
+      avg: mine.length ? Math.round(mine.reduce((s2, e) => s2 + e.score, 0) / mine.length) : 0,
+      best: top1, bingos: mine.filter((e) => e.bingo).length,
+      challenges: `${ch.filter((e) => e.upheld).length}/${ch.length}`,
+      leftover: end?.adjustments?.[i] || 0,
+    };
+  }).sort((a, b) => b.score - a.score);
+
+  const line = (e) => {
+    const who = names[e.player];
+    switch (e.type) {
+      case "play": return h("li", { class: e.withdrawn ? "struck" : "" }, h("b", {}, who), ` ${words(e)} · ${e.score}`,
+        e.bingo && " 🎉", e.withdrawn && h("small", {}, e.withdrawn === "undo" ? " (taken back)" : " (withdrawn after a challenge)"));
+      case "pass": return h("li", { class: "muted" }, `${who} passed`);
+      case "swap": return h("li", { class: "muted" }, `${who} swapped ${e.n} tile${e.n === 1 ? "" : "s"}`);
+      case "challenge": return h("li", {}, `⚖️ ${who} challenged ${names[e.against]}: `,
+        e.upheld ? `${e.bad.join(", ")} not found ✅` : "every word was valid ❌");
+      case "undo": return h("li", { class: "muted" }, `↩️ ${who} took a move back`);
+      case "end": return h("li", { class: "muted" }, "Leftover tiles: ",
+        e.adjustments.map((a, i) => `${names[i]} ${a > 0 ? "+" : ""}${a}`).join(", "));
+      default: return null;
+    }
+  };
+
+  modal([
+    h("div", { class: "review-head" },
+      h("div", { class: "trophy" }, winners.length > 1 ? "🤝" : "🏆"),
+      h("h2", {}, winners.length > 1 ? `${winners.map((p) => p.name).join(" & ")} tie!` : `${winners[0].name} wins!`),
+      h("p", { class: "muted" }, `with ${top} points`)),
+    h("table", { class: "review-table" },
+      h("thead", {}, h("tr", {}, ["", "Score", "Moves", "Avg", "Best move", "Bingos", "Challenges"].map((x) => h("th", {}, x)))),
+      h("tbody", {}, stats.map((st, i) => h("tr", {},
+        h("td", {}, i === 0 ? "🥇 " : i === 1 ? "🥈 " : i === 2 ? "🥉 " : "", st.name),
+        h("td", {}, h("b", {}, st.score), st.leftover ? h("small", { class: "muted" }, ` (${st.leftover > 0 ? "+" : ""}${st.leftover} tiles)`) : null),
+        h("td", {}, st.moves), h("td", {}, st.avg),
+        h("td", {}, st.best ? `${words(st.best)} (${st.best.score})` : "—"),
+        h("td", {}, st.bingos), h("td", {}, st.challenges))))),
+    (best || longest) && h("div", { class: "highlights" },
+      best && h("div", {}, "💥 Best move: ", h("b", {}, words(best)), ` by ${names[best.player]} for ${best.score}`),
+      longest && h("div", {}, "📏 Longest word: ", h("b", {}, longest.word.toUpperCase()), ` (${longest.word.length} letters) by ${names[longest.player]}`)),
+    h("h3", {}, "Every move"),
+    H.length ? h("ol", { class: "review-moves" }, H.map(line))
+      : h("ol", { class: "review-moves" }, g.log.map((l) => h("li", {}, l))),
+    h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => modalRoot.replaceChildren() }, "Close")),
+  ], null, "review");
+}
+
+// Buttons on someone else's turn (live games): arrange your tiles, try words, nudge, ask to undo.
+function renderPracticeButtons() {
+  const mine = g.lastMove && g.lastMove.player === net?.seat;
+  return h("div", { class: "row" },
+    h("button", { class: "btn primary", disabled: true, title: "Not your turn yet" }, "Play"),
+    h("button", { class: "btn", disabled: !ui.placed.length, onclick: () => { ui.placed = []; render(); } }, "Recall"),
+    h("button", { class: "btn", onclick: shuffleRack }, "Shuffle"),
+    mine && h("button", { class: "btn", onclick: requestUndo, title: "Ask to take back the move you just played" }, "↩️ Undo"),
+    h("button", { class: "btn ghost", onclick: nudge, title: "Tell them to hurry up (it doesn't actually do anything)" }, "⏰ Hurry up"));
 }
 
 function renderScores() {
@@ -418,10 +622,11 @@ function renderRack() {
       "data-id": t.id,
       onpointerdown: (e) => startDrag(e, t),
       onclick: () => {
-        if (g.over || g.pendingEnd || !myTurn() || takeSuppressedClick()) return;
+        if (takeSuppressedClick()) return;
         if (ui.swapMode) {
           ui.swapSel.has(t.id) ? ui.swapSel.delete(t.id) : ui.swapSel.add(t.id);
         } else {
+          if (!canPlace()) return;
           ui.selected = ui.selected === t.id ? null : t.id;
         }
         render();
@@ -443,17 +648,13 @@ function renderButtons(ev) {
   return h("div", { class: "row" },
     h("button", { class: "btn primary", disabled: !ev || !!ev.error, onclick: doPlay }, "Play"),
     h("button", { class: "btn", disabled: !ui.placed.length, onclick: () => { ui.placed = []; render(); } }, "Recall"),
-    h("button", { class: "btn", onclick: () => {
-      const r = me().rack;
-      for (let i = r.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [r[i], r[j]] = [r[j], r[i]]; }
-      commit(); render();
-    } }, "Shuffle"),
+    h("button", { class: "btn", onclick: shuffleRack }, "Shuffle"),
     h("button", { class: "btn", disabled: g.bag.length < RACK, title: g.bag.length < RACK ? `Needs ${RACK}+ tiles in the bag` : "", onclick: () => { ui.placed = []; ui.swapMode = true; render(); } }, "Swap"),
     h("button", { class: "btn ghost", onclick: () => { if (confirm("Pass your turn?")) { pass(g); endTurn(); } } }, "Pass"));
 }
 
 function clickCell(r, c) {
-  if (g.over || g.pendingEnd || ui.swapMode || !myTurn() || takeSuppressedClick()) return;
+  if (!canPlace() || takeSuppressedClick()) return;
   const pend = placedAt(r, c);
   if (pend) {
     ui.placed = ui.placed.filter((p) => p !== pend);
@@ -461,7 +662,7 @@ function clickCell(r, c) {
     return render();
   }
   if (g.board[r][c] || ui.selected == null) return;
-  placeTile(me().rack.find((t) => t.id === ui.selected), r, c);
+  placeTile(viewer().rack.find((t) => t.id === ui.selected), r, c);
 }
 
 function placeTile(tile, r, c) {
@@ -490,7 +691,7 @@ function takeSuppressedClick() {
 window.addEventListener("pointerdown", () => { suppressClick = false; }, true);
 
 function startDrag(e, tile) {
-  if (e.button > 0 || g.over || g.pendingEnd || ui.swapMode || ui.busy || !myTurn()) return;
+  if (e.button > 0 || !canArrange()) return;
   try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
   drag = { tile, el: e.currentTarget, id: e.pointerId, x0: e.clientX, y0: e.clientY, ghost: null, over: null };
 }
@@ -543,6 +744,7 @@ window.addEventListener("pointerup", (e) => {
   ui.selected = null;
   if (!t) return render();
   if (t.r != null) {
+    if (!canPlace()) return render();
     if (pend) { pend.r = t.r; pend.c = t.c; return render(); }
     return placeTile(d.tile, t.r, t.c);
   }
@@ -551,7 +753,6 @@ window.addEventListener("pointerup", (e) => {
     if (d.tile.blank) d.tile.l = "";
   }
   moveInRack(d.tile.id, t.near, t.after);
-  commit();
   render();
 });
 
@@ -563,13 +764,14 @@ window.addEventListener("pointercancel", (e) => {
 });
 
 function moveInRack(id, nearId, after) {
-  const rack = me().rack;
   if (id === nearId) return;
-  const [t] = rack.splice(rack.findIndex((x) => x.id === id), 1);
-  let j = nearId == null ? rack.length : rack.findIndex((x) => x.id === nearId);
-  if (j < 0) j = rack.length;
+  const ids = rackOrdered().map((t) => t.id);
+  ids.splice(ids.indexOf(id), 1);
+  let j = nearId == null ? ids.length : ids.indexOf(nearId);
+  if (j < 0) j = ids.length;
   else if (after) j++;
-  rack.splice(j, 0, t);
+  ids.splice(j, 0, id);
+  setOrder(ids);
 }
 
 function doPlay() {
